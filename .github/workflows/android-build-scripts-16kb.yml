@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        ndk-version: [ 'r25b-linux' ]
+        ndk-version: [ 'r27d-linux' ]
     defaults:
       run:
         shell: bash
@@ -44,9 +44,9 @@ jobs:
           java-version: '17'
       - name: prerequisites
         run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --uninstall "cmake;3.10.2.4988404" "cmake;3.18.1"
-      - name: set up android ndk r25 (16k support)
+      - name: set up android ndk r27 (16k support)
         run: |
-          curl -s "https://dl.google.com/android/repository/android-ndk-${{ matrix.ndk-version }}.zip" -o ndk.zip
+          curl -fSL "https://dl.google.com/android/repository/android-ndk-${{ matrix.ndk-version }}.zip" -o ndk.zip
           unzip -q -o ndk.zip -d .ndk
           echo "ANDROID_NDK_ROOT=$PWD/.ndk/$(ls .ndk)" >> $GITHUB_ENV
       - name: run the build script
@@ -58,16 +58,18 @@ jobs:
           path: |
             prebuilt/
             build.log
-      - name: print ffbuild logs
+      - name: print build and ffbuild logs
         if: ${{ failure() }}
-        run: '[[ -f ./src/ffmpeg/ffbuild/config.log ]] && tail -50 ./src/ffmpeg/ffbuild/config.log'
+        run: |
+          [[ -f ./build.log ]] && tail -100 ./build.log
+          [[ -f ./src/ffmpeg/ffbuild/config.log ]] && tail -50 ./src/ffmpeg/ffbuild/config.log
 
   build-min-gpl-on-linux:
     name: android min-gpl on linux
     runs-on: ubuntu-22.04
     strategy:
       matrix:
-        ndk-version: [ 'r25b-linux' ]
+        ndk-version: [ 'r27d-linux' ]
     defaults:
       run:
         shell: bash
@@ -80,13 +82,13 @@ jobs:
           java-version: '17'
       - name: prerequisites
         run: ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --uninstall "cmake;3.10.2.4988404" "cmake;3.18.1"
-      - name: set up android ndk r25 (16k support)
+      - name: set up android ndk r27 (16k support)
         run: |
-          curl -s "https://dl.google.com/android/repository/android-ndk-${{ matrix.ndk-version }}.zip" -o ndk.zip
+          curl -fSL "https://dl.google.com/android/repository/android-ndk-${{ matrix.ndk-version }}.zip" -o ndk.zip
           unzip -q -o ndk.zip -d .ndk
           echo "ANDROID_NDK_ROOT=$PWD/.ndk/$(ls .ndk)" >> $GITHUB_ENV
       - name: run the build script
-        run: ./android.sh -d --enable-gpl --enable-libvidstab --enable-x264 --enable-x265 --enable-xvidcore --disable-arm-v7a  --disable-x86 --disable-x86-64
+        run: ./android.sh -d --enable-android-media-codec --enable-android-zlib --enable-gpl --enable-libvidstab --enable-x264 --enable-x265 --enable-xvidcore --disable-arm-v7a --disable-x86 --disable-x86-64
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -94,17 +96,19 @@ jobs:
           path: |
             prebuilt/
             build.log
-      - name: print ffbuild logs
+      - name: print build and ffbuild logs
         if: ${{ failure() }}
-        run: '[[ -f ./src/ffmpeg/ffbuild/config.log ]] && tail -50 ./src/ffmpeg/ffbuild/config.log'
+        run: |
+          [[ -f ./build.log ]] && tail -100 ./build.log
+          [[ -f ./src/ffmpeg/ffbuild/config.log ]] && tail -50 ./src/ffmpeg/ffbuild/config.log
 
   create-release:
     name: create github release
     # This job will only start if BOTH of the jobs above complete successfully.
     needs: [build-min-on-linux, build-min-gpl-on-linux]
     runs-on: ubuntu-latest
-    # This job will only run if the workflow is started manually.
-    if: github.event_name == 'workflow_dispatch'
+    # This job will only run if the workflow is started manually on main.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
     steps:
@@ -121,7 +125,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG_NAME }}
-          name: "Android AARs (NDK r25-16k) - ${{ env.TAG_NAME }}"
-          body: "Automated release of Android AAR files from Linux builds using NDK r25 with 16kB page size support."
+          name: "Android AARs (NDK r27-16k) - ${{ env.TAG_NAME }}"
+          body: "Automated release of Android AAR files from Linux builds using NDK r27 with 16kB page size support."
           prerelease: true
           files: bundle-android-aar/ffmpeg-kit/*.aar
