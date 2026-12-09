@@ -50,7 +50,37 @@ jobs:
           unzip -q -o ndk.zip -d .ndk
           echo "ANDROID_NDK_ROOT=$PWD/.ndk/$(ls .ndk)" >> $GITHUB_ENV
       - name: run the build script
-        run: ./android.sh -d --enable-android-media-codec --enable-android-zlib --disable-arm-v7a --disable-x86 --disable-x86-64
+        run: ./android.sh --enable-android-media-codec --enable-android-zlib --disable-arm-v7a --disable-x86 --disable-x86-64
+      - name: verify aar (16KB alignment and release flags)
+        run: |
+          python3 - <<'PY'
+          import zipfile, struct, subprocess, os, sys
+          aar_path = "prebuilt/bundle-android-aar/ffmpeg-kit/ffmpeg-kit.aar"
+          print("AAR size:", round(os.path.getsize(aar_path) / (1024 * 1024), 2), "MB")
+          with zipfile.ZipFile(aar_path) as aar:
+              jni_files = sorted(n for n in aar.namelist() if n.startswith("jni/") and n.endswith(".so"))
+              for f in jni_files:
+                  print(f"  {f} ({aar.getinfo(f).file_size / (1024 * 1024):.2f} MB)")
+              for f in jni_files:
+                  if "/arm64-v8a/" not in f:
+                      continue
+                  data = aar.read(f)
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                  aligns = [struct.unpack_from("<Q", data, e_phoff + i * e_phentsize + 48)[0] for i in range(e_phnum) if struct.unpack_from("<I", data, e_phoff + i * e_phentsize)[0] == 1]
+                  ok = all(a >= 0x4000 for a in aligns)
+                  print(f"  16KB {os.path.basename(f):28s} p_align={[hex(a) for a in aligns]} ok={ok}")
+                  assert ok, f"{f} is not 16KB aligned: {aligns}"
+              avcodec = aar.extract("jni/arm64-v8a/libavcodec.so", "/tmp/verify_min")
+              s = subprocess.check_output(["strings", avcodec], text=True, errors="ignore")
+              cfg = next((l for l in s.splitlines() if "--cross-prefix=" in l), "")
+              print("configure:", cfg)
+              for flag in ["--enable-zlib", "--enable-mediacodec", "--disable-debug", "--enable-lto"]:
+                  assert flag in cfg, f"Missing flag {flag}"
+              for marker in ["pngdec.c", "libz.so", "mediacodec"]:
+                  assert marker in s, f"Missing marker {marker}"
+          print("ALL MIN CHECKS PASSED")
+          PY
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -88,7 +118,39 @@ jobs:
           unzip -q -o ndk.zip -d .ndk
           echo "ANDROID_NDK_ROOT=$PWD/.ndk/$(ls .ndk)" >> $GITHUB_ENV
       - name: run the build script
-        run: ./android.sh -d --enable-android-media-codec --enable-android-zlib --enable-gpl --enable-libvidstab --enable-x264 --enable-x265 --enable-xvidcore --disable-arm-v7a --disable-x86 --disable-x86-64
+        run: ./android.sh --enable-android-media-codec --enable-android-zlib --enable-gpl --enable-libvidstab --enable-x264 --enable-x265 --enable-xvidcore --disable-arm-v7a --disable-x86 --disable-x86-64
+      - name: verify aar (16KB alignment and release flags)
+        run: |
+          python3 - <<'PY'
+          import zipfile, struct, subprocess, os, sys
+          aar_path = "prebuilt/bundle-android-aar/ffmpeg-kit/ffmpeg-kit.aar"
+          print("AAR size:", round(os.path.getsize(aar_path) / (1024 * 1024), 2), "MB")
+          with zipfile.ZipFile(aar_path) as aar:
+              jni_files = sorted(n for n in aar.namelist() if n.startswith("jni/") and n.endswith(".so"))
+              for f in jni_files:
+                  print(f"  {f} ({aar.getinfo(f).file_size / (1024 * 1024):.2f} MB)")
+              assert "jni/arm64-v8a/libc++_shared.so" in jni_files, "Missing arm64-v8a/libc++_shared.so"
+              assert "jni/armeabi-v7a/libc++_shared.so" in jni_files, "Missing armeabi-v7a/libc++_shared.so"
+              for f in jni_files:
+                  if "/arm64-v8a/" not in f:
+                      continue
+                  data = aar.read(f)
+                  e_phoff = struct.unpack_from("<Q", data, 32)[0]
+                  e_phentsize, e_phnum = struct.unpack_from("<HH", data, 54)
+                  aligns = [struct.unpack_from("<Q", data, e_phoff + i * e_phentsize + 48)[0] for i in range(e_phnum) if struct.unpack_from("<I", data, e_phoff + i * e_phentsize)[0] == 1]
+                  ok = all(a >= 0x4000 for a in aligns)
+                  print(f"  16KB {os.path.basename(f):28s} p_align={[hex(a) for a in aligns]} ok={ok}")
+                  assert ok, f"{f} is not 16KB aligned: {aligns}"
+              avcodec = aar.extract("jni/arm64-v8a/libavcodec.so", "/tmp/verify_min_gpl")
+              s = subprocess.check_output(["strings", avcodec], text=True, errors="ignore")
+              cfg = next((l for l in s.splitlines() if "--cross-prefix=" in l), "")
+              print("configure:", cfg)
+              for flag in ["--enable-zlib", "--enable-mediacodec", "--disable-debug", "--enable-lto", "--enable-gpl", "--enable-libx264", "--enable-libx265", "--enable-libxvid", "--enable-libvidstab"]:
+                  assert flag in cfg, f"Missing flag {flag}"
+              for marker in ["pngdec.c", "libz.so", "mediacodec", "libc++_shared.so"]:
+                  assert marker in s, f"Missing marker {marker}"
+          print("ALL MIN-GPL CHECKS PASSED")
+          PY
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -119,8 +181,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: aar-artifacts
-      - name: list downloaded files for debug
-        run: ls -R ./
+      - name: prepare release assets
+        run: |
+          mkdir -p release-assets
+          cp aar-artifacts/build-min-linux-*/prebuilt/bundle-android-aar/ffmpeg-kit/ffmpeg-kit.aar release-assets/ffmpeg-kit-min.aar
+          cp aar-artifacts/build-min-gpl-linux-*/prebuilt/bundle-android-aar/ffmpeg-kit/ffmpeg-kit.aar release-assets/ffmpeg-kit-min-gpl.aar
+          ls -lh release-assets/
       - name: create github release and upload assets
         uses: softprops/action-gh-release@v2
         with:
@@ -128,4 +194,4 @@ jobs:
           name: "Android AARs (NDK r27-16k) - ${{ env.TAG_NAME }}"
           body: "Automated release of Android AAR files from Linux builds using NDK r27 with 16kB page size support."
           prerelease: true
-          files: bundle-android-aar/ffmpeg-kit/*.aar
+          files: release-assets/*.aar
